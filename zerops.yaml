@@ -1,0 +1,132 @@
+zerops:
+  # ─────────────────────────────────────────────────────────────
+  # web — the single application service (php-nginx). Its zerops.app
+  # subdomain IS our stage; production is a separate project. Simple
+  # mode: one always-on container, self-deploys, php-nginx serves
+  # public/. Owns the shared-DB migrate + idempotent seed. Built WITH
+  # dev deps so the seeder's faker is available.
+  # ─────────────────────────────────────────────────────────────
+  - setup: web
+    build:
+      base: php@8.5
+      buildCommands:
+        - composer install --no-interaction
+      deployFiles:
+        - ./
+      cache:
+        - vendor
+    deploy:
+      readinessCheck:
+        httpGet:
+          port: 80
+          path: /up
+    run:
+      base: php-nginx@8.5
+      documentRoot: public
+      initCommands:
+        - zsc execOnce ${appVersionId} --retryUntilSuccessful -- php artisan migrate --force
+        - zsc execOnce invoicehub-seed-v1 --retryUntilSuccessful -- php artisan db:seed --force
+        # (Re)build the Meilisearch indexes from the DB each deploy — the seeder
+        # runs with search syncing disabled, so the documents are populated here.
+        - zsc execOnce search-import-clients-${appVersionId} --retryUntilSuccessful -- php artisan scout:import "App\Models\Client"
+        - zsc execOnce search-import-invoices-${appVersionId} --retryUntilSuccessful -- php artisan scout:import "App\Models\Invoice"
+        - php artisan filament:assets
+        - php artisan storage:link || true
+      healthCheck:
+        httpGet:
+          port: 80
+          path: /up
+      envVariables:
+        APP_NAME: Billcraft
+        APP_ENV: production
+        APP_DEBUG: "false"
+        APP_URL: ${zeropsSubdomain}
+        LOG_CHANNEL: syslog
+        LOG_SYSLOG_FACILITY: local0
+        LOG_LEVEL: warning
+        DB_CONNECTION: pgsql
+        DB_HOST: ${db_hostname}
+        DB_PORT: ${db_port}
+        DB_DATABASE: ${db_dbName}
+        DB_USERNAME: ${db_user}
+        DB_PASSWORD: ${db_password}
+        REDIS_CLIENT: phpredis
+        REDIS_HOST: ${cache_hostname}
+        REDIS_PORT: ${cache_port}
+        REDIS_PASSWORD: ${cache_password}
+        CACHE_STORE: redis
+        SESSION_DRIVER: redis
+        QUEUE_CONNECTION: redis
+        FILESYSTEM_DISK: s3
+        AWS_ACCESS_KEY_ID: ${storage_accessKeyId}
+        AWS_SECRET_ACCESS_KEY: ${storage_secretAccessKey}
+        AWS_DEFAULT_REGION: us-east-1
+        AWS_BUCKET: ${storage_bucketName}
+        AWS_ENDPOINT: ${storage_apiUrl}
+        AWS_USE_PATH_STYLE_ENDPOINT: "true"
+        MAIL_MAILER: smtp
+        MAIL_HOST: mailpit
+        MAIL_PORT: "1025"
+        MAIL_FROM_ADDRESS: billing@invoicehub.test
+        MAIL_FROM_NAME: Billcraft
+        SCOUT_DRIVER: meilisearch
+        MEILISEARCH_HOST: http://${search_hostname}:${search_port}
+        MEILISEARCH_KEY: ${search_masterKey}
+
+  # ─────────────────────────────────────────────────────────────
+  # worker — headless queue processor. Same codebase, no HTTP: the
+  # foreground process is `queue:work`, so nginx never starts. No
+  # documentRoot / ports / healthCheck. Built --no-dev.
+  # ─────────────────────────────────────────────────────────────
+  - setup: worker
+    build:
+      base: php@8.5
+      buildCommands:
+        - composer install --no-interaction --no-dev --optimize-autoloader
+      deployFiles:
+        - ./
+      cache:
+        - vendor
+    run:
+      base: php-nginx@8.5
+      start: php artisan queue:work --sleep=3 --tries=3 --max-time=3600
+      initCommands:
+        - php artisan config:cache
+      envVariables:
+        APP_NAME: Billcraft
+        APP_ENV: production
+        APP_DEBUG: "false"
+        # worker renders customer emails → must link to the public web app,
+        # not the worker's own headless subdomain.
+        APP_URL: ${web_zeropsSubdomain}
+        LOG_CHANNEL: syslog
+        LOG_SYSLOG_FACILITY: local0
+        LOG_LEVEL: warning
+        DB_CONNECTION: pgsql
+        DB_HOST: ${db_hostname}
+        DB_PORT: ${db_port}
+        DB_DATABASE: ${db_dbName}
+        DB_USERNAME: ${db_user}
+        DB_PASSWORD: ${db_password}
+        REDIS_CLIENT: phpredis
+        REDIS_HOST: ${cache_hostname}
+        REDIS_PORT: ${cache_port}
+        REDIS_PASSWORD: ${cache_password}
+        CACHE_STORE: redis
+        SESSION_DRIVER: redis
+        QUEUE_CONNECTION: redis
+        FILESYSTEM_DISK: s3
+        AWS_ACCESS_KEY_ID: ${storage_accessKeyId}
+        AWS_SECRET_ACCESS_KEY: ${storage_secretAccessKey}
+        AWS_DEFAULT_REGION: us-east-1
+        AWS_BUCKET: ${storage_bucketName}
+        AWS_ENDPOINT: ${storage_apiUrl}
+        AWS_USE_PATH_STYLE_ENDPOINT: "true"
+        MAIL_MAILER: smtp
+        MAIL_HOST: mailpit
+        MAIL_PORT: "1025"
+        MAIL_FROM_ADDRESS: billing@invoicehub.test
+        MAIL_FROM_NAME: Billcraft
+        SCOUT_DRIVER: meilisearch
+        MEILISEARCH_HOST: http://${search_hostname}:${search_port}
+        MEILISEARCH_KEY: ${search_masterKey}

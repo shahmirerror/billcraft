@@ -1,0 +1,54 @@
+# Project import for a self-hosted Billcraft deployment on Zerops.
+# Import into a new project (dashboard → Import), then connect your fork and deploy.
+# `search` (Meilisearch) is intentionally absent — add it when you want full-text
+# search (see docs/ARCHITECTURE.md §4); Scout is preconfigured via env.
+#
+#yamlPreprocessor=on
+project:
+  name: invoicehub-dev
+  tags:
+    - laravel
+    - demo
+
+services:
+  - hostname: db
+    type: postgresql@18
+    mode: NON_HA            # HA in invoicehub-prod
+
+  - hostname: cache
+    type: valkey@7.2
+    mode: NON_HA
+
+  - hostname: storage
+    type: object-storage
+    objectStorageSize: 2
+
+  - hostname: mailpit
+    # Mailpit SMTP catcher for stage email, as deployed in Zerops' official
+    # Laravel recipes — see the recipe for the full service definition.
+    type: go@1
+
+  # Named `web`, not `app`: a Zerops service `app` collides with Laravel's app/
+  # directory in ZCP's deploy-path model (see docs/ARCHITECTURE.md §5).
+  - hostname: web
+    type: php-nginx@8.5
+    enableSubdomainAccess: true
+    envSecrets:
+      APP_KEY: <@generateRandomString(<32>)>
+    verticalAutoscaling:
+      minRam: 0.5
+    minContainers: 1
+
+  # Worker is php-nginx run HEADLESS (queue:work, no ports) — Zerops has no bare
+  # `php` runtime type; `php@8.5` is a build base only.
+  - hostname: worker
+    type: php-nginx@8.5
+    envSecrets:
+      APP_KEY: ${web_APP_KEY}   # same key as web — required for encrypted queue payloads
+    verticalAutoscaling:
+      minRam: 0.5
+    minContainers: 1
+
+  # Remote agent workspace — dev project only. NEVER in invoicehub-prod.
+  - hostname: zcp
+    type: zcp@1
